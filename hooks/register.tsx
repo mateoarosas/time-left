@@ -1,12 +1,13 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import { applyCall, clock, usualStep, view } from './estimate'
-import type { PlanCall } from './estimate'
+import { applyCall, clock, readCall, usualStep, view } from './estimate'
 import type { Place } from '../types'
 
 const PANEL = 'time-left'
 const plan = atom({ plugin: 'time-left', key: 'plan' } as const, null)
+/** The list from an earlier turn, which Claude may carry on without sending it again. */
+const earlier = atom({ plugin: 'time-left', key: 'earlier' } as const, null)
 const now = atom({ plugin: 'time-left', key: 'now' } as const, 0)
 const startedAt = atom({ plugin: 'time-left', key: 'startedAt' } as const, null)
 const lastMs = atom({ plugin: 'time-left', key: 'lastMs' } as const, null)
@@ -15,7 +16,7 @@ const place = atom({ plugin: 'time-left', key: 'place' } as const, 'above')
 const PROMPT = `When you keep a task list with mcp__ccd_turn__update_plan, the person sees a live time estimate worked out from it. Mark each step finished as soon as it is, alongside your next tool call, and never several late at once. If the work turns out bigger or smaller than planned, send the changed list right away.`
 
 async function pastSteps($: EngineInterface): Promise<number[]> {
-  const saved = await $.store.get('msPerStep')
+  const saved = await $.store.get('stepMs').catch(() => undefined)
   return Array.isArray(saved) ? saved.filter(ms => typeof ms === 'number') : []
 }
 
@@ -30,9 +31,9 @@ async function inPanel($: EngineInterface) {
 }
 
 async function move($: EngineInterface) {
-  const to = (await inPanel($)) ? 'above' : 'panel'
-  if (to === 'panel') await $.ui.open({ id: PANEL, title: 'Time left' })
-  else await $.ui.close({ id: PANEL })
+  let to: Place = (await inPanel($)) ? 'above' : 'panel'
+  if (to === 'panel' && !(await $.ui.open({ id: PANEL, title: 'Time left' })).isPlaced) to = 'above'
+  if (to === 'above') await $.ui.close({ id: PANEL })
   await remember($, to)
   return to
 }
@@ -54,6 +55,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await update($, startedAt, () => null)
     await update($, plan, () => null)
+    await update($, earlier, () => null)
     await $.command.register({ name: 'time-left', description: 'Move the time estimate: above the message box or in a side panel' })
     if ((await $.store.get('place')) === 'panel') {
       await update($, place, () => 'panel' as const)
@@ -99,10 +101,13 @@ export const register: Register = on => {
     if (e.agentId !== undefined || answer.deny !== undefined || answer.isError) return answer
 
     const usual = usualStep(await pastSteps($))
-    const start = await read($, startedAt)
     const at = await $.clock.now()
+    const turnAt = (await read($, startedAt)) ?? at
+    const call = readCall(e as Record<string, unknown>)
+    const before = await read($, earlier)
+    const resumed = before && !call.items ? { ...before, startedAt: turnAt, lastDoneAt: turnAt, finished: 0, usualStep: usual } : null
     await update($, now, () => at)
-    await update($, plan, old => applyCall(old, e as PlanCall, start ?? at, at, usual))
+    await update($, plan, old => applyCall(old ?? resumed, call, turnAt, at, usual))
 
     return answer
   })
@@ -111,14 +116,20 @@ export const register: Register = on => {
     if (e.agentId === undefined) {
       tick?.cancel()
       tick = undefined
-      const finished = await read($, plan)
-      const steps = finished ? finished.done.length - finished.doneBefore : 0
-      if (e.reason === 'answer' && steps > 0) {
-        await $.store.set('msPerStep', [...(await pastSteps($)), e.durationMs / steps].slice(-50))
-        await update($, lastMs, () => e.durationMs)
-      }
+      const last = await read($, plan)
       await update($, startedAt, () => null)
       await update($, plan, () => null)
+      if (last) {
+        await update($, earlier, () => last)
+        // Claude leaves the last step open; more than one open means it stopped partway.
+        const open = last.done.filter(isDone => !isDone).length
+        const steps = last.finished + open
+        if (e.reason === 'answer' && open <= 1 && steps > 0) {
+          await update($, lastMs, () => e.durationMs)
+          // shortcut: two sessions saving at once can lose one sample; use ifVersion if that ever matters
+          await $.store.set('stepMs', [...(await pastSteps($)), e.durationMs / steps].slice(-50))
+        }
+      }
     }
 
     return next(e)

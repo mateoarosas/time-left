@@ -55,9 +55,10 @@ test('learns the usual pace from finished tasks only', async ($, on) => {
   on('turn.complete', (_, e) => ({ text: e.answer }))
   on('tool.call', () => ({ result: {} }))
 
-  const run = async (reason: string) => {
+  const run = async (reason: string, done = [1, 2, 3]) => {
     await $.turn.start({ text: 'go', turnId: 't' })
     await $.tool.call({ tool: TOOL, items } as never)
+    await $.tool.call({ tool: TOOL, done } as never)
     await $.turn.complete({ answer: '', durationMs: 2_400_000, isAborted: reason === 'aborted', turnId: 't', reason } as never)
   }
   const shown = async () => {
@@ -70,6 +71,9 @@ test('learns the usual pace from finished tasks only', async ($, on) => {
   }
 
   for (let i = 0; i < 3; i++) await run('aborted')
+  expect(await shown()).toBe('Step 1 of 4 · 0s elapsed · ~5 min left (likely 2–10)')
+  // Stopping early to ask something is not a finished task.
+  for (let i = 0; i < 3; i++) await run('answer', [])
   expect(await shown()).toBe('Step 1 of 4 · 0s elapsed · ~5 min left (likely 2–10)')
   for (let i = 0; i < 3; i++) await run('answer')
   expect(await shown()).toBe('Step 1 of 4 · 0s elapsed · ~40 min left (likely 20–80)')
@@ -111,4 +115,84 @@ test('moves to the panel and back, by button and by command', async ($, on) => {
   await narrow.unmount()
   await above.unmount()
   await panel.unmount()
+})
+
+test('copes with lists that are continued, replaced, sent as text or out of range', async ($, on) => {
+  const clock = mock.clock(on, { now: 1000 })
+  mock.store(on)
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('tool.call', () => ({ result: {} }))
+  const start = () => $.turn.start({ text: 'go', turnId: 't' })
+  const send = (call: object) => $.tool.call({ tool: TOOL, ...call } as never)
+  const end = () => $.turn.complete({ answer: '', durationMs: 1000, isAborted: false, turnId: 't', reason: 'answer' } as never)
+  const wait = async (seconds: number) => { for (let i = 0; i < seconds; i++) await clock.advance(1000) }
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' } as never)
+  const text = async () => (await ui.find({ type: 'Text' }))?.text
+
+  // The next turn carries the list on without sending it again.
+  await start()
+  await send({ items })
+  await end()
+  await start()
+  expect(await text()).toBe('0s elapsed · no steps to estimate from yet')
+  await send({ advance: true })
+  expect(await text()).toMatch(/^Step 2 of 4 /)
+  await end()
+
+  // Replacing the list keeps the pace of the steps already finished.
+  await start()
+  await send({ items: [...items, items[1]] })
+  for (let i = 0; i < 4; i++) {
+    await wait(120)
+    await send({ advance: true })
+  }
+  await send({ items: items.slice(0, 3) })
+  expect(await text()).toBe('Step 1 of 3 · 8m 0s elapsed · ~5 min left (likely 2–11)')
+  await end()
+
+  // One slow step does not use up the time of steps not started.
+  await start()
+  await send({ items })
+  await wait(600)
+  expect(await text()).toBe('Step 1 of 4 · 10m 0s elapsed · ~4 min left (likely 1–7)')
+  await end()
+
+  await start()
+  await send({ items: JSON.stringify(items) })
+  await send({ advance: 'false', start: 9 })
+  expect(await text()).toMatch(/^Step 1 of 4 /)
+  await send({ done: '[1]' })
+  expect(await text()).toMatch(/^Step 2 of 4 /)
+  await send({ items: items.map(item => ({ ...item, status: 'completed' })) })
+  expect(await text()).toBe('Step 4 of 4 · 0s elapsed · wrapping up')
+  await send({ items: [] })
+  expect(await text()).toBe('0s elapsed · no steps to estimate from yet')
+  await ui.unmount()
+})
+
+test('a store that fails still leaves a working line', async ($, on) => {
+  mock.clock(on, { now: 1000 })
+  on('store.get', () => { throw new Error('unreadable') })
+  on('store.set', () => { throw new Error('disk full') })
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('tool.call', () => ({ result: {} }))
+  const ui = await $.ui.mount({ ...BAND, surface: 'desktop' } as never)
+
+  await $.turn.start({ text: 'go', turnId: 't' })
+  await $.tool.call({ tool: TOOL, items: items.slice(0, 1) } as never)
+  expect((await ui.find({ type: 'Text' }))?.text).toMatch(/^Step 1 of 1 /)
+  await $.turn.complete({ answer: '', durationMs: 5000, isAborted: false, turnId: 't', reason: 'answer' } as never)
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('Last task took 5s')
+  await ui.unmount()
+})
+
+test('says so when there is no side panel to move to', async ($, on) => {
+  mock.store(on)
+  on('ui.open', () => ({ value: { isPlaced: false, reason: 'none' } }) as never)
+  on('ui.close', () => ({ value: undefined }) as never)
+  on('ui.panes', () => ({ value: [] }) as never)
+  const answer = await $.command.run({ command: 'time-left', args: '' } as never)
+  expect((answer as { text?: string }).text).toBe('Time left is now above the message box.')
 })

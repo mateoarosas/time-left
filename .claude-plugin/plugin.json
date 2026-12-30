@@ -1,6 +1,6 @@
 {
   "name": "time-left",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Shows the current step, elapsed time and a live time-left estimate that learns your pace",
   "types": "./types/index.d.ts",
   "author": {

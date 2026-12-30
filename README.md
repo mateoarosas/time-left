@@ -27,6 +27,10 @@ From a shell:
 claude plugin install time-left --marketplace mateoarosas/time-left
 ```
 
+### The notice you'll see
+
+The installer says a hook "may approve or rewrite every tool call" and that it couldn't check what the hook does. It means Claude Code couldn't check this add-on automatically, not that it found a problem. time-left only listens to Claude's task-list updates, and never approves, blocks or changes anything Claude does. You can check that in [`hooks/register.tsx`](hooks/register.tsx).
+
 ## Where it works
 
 The estimate comes from the task list Claude keeps in the **Code tab of the Claude desktop app**. A plain terminal session has no such list, so there it shows elapsed time only. Quick answers with no task list show elapsed time only too.
