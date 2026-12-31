@@ -46,10 +46,12 @@ declare module 'claude-code' {
       limit: Limit | null
       /** The follow-ups to send, as one message, once Claude is done. */
       chosen: readonly Button[]
-      settings: { jokes: boolean; alerts: boolean; battery: boolean }
+      settings: { jokes: boolean; alerts: boolean; battery: boolean; bars: boolean }
       battery: Battery | null
       /** How full the chat is, in percent. */
       memory: number | null
+      /** How much of the Mac's memory is in use, in percent. */
+      mac: number | null
       work: Work
       /** The buttons the person added. */
       own: readonly Button[]

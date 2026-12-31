@@ -6,6 +6,7 @@ import { MOST_OWN, NO_WORK, message, readOwn, savedOwn, stillFits, suggest, with
 import { amount, finished, receipt as receiptText, waiting as waitingLine, working } from './contractor'
 import { applyCall, clock, readCall, remaining, usualStep, view } from './estimate'
 import { CLOSE, limitNote, readLimit, withPace } from './limit'
+import { NEARLY_FULL, meters, readMac } from './meters'
 import type { Button as FollowUp, Place, Plan } from '../types'
 
 const PANEL = 'time-left'
@@ -21,9 +22,10 @@ const waiting = atom({ plugin: 'time-left', key: 'waiting' } as const, null)
 const receipt = atom({ plugin: 'time-left', key: 'receipt' } as const, null)
 const limit = atom({ plugin: 'time-left', key: 'limit' } as const, null)
 const chosen = atom({ plugin: 'time-left', key: 'chosen' } as const, [])
-const settings = atom({ plugin: 'time-left', key: 'settings' } as const, { jokes: true, alerts: true, battery: true })
+const settings = atom({ plugin: 'time-left', key: 'settings' } as const, { jokes: true, alerts: true, battery: true, bars: true })
 const battery = atom({ plugin: 'time-left', key: 'battery' } as const, null)
 const memory = atom({ plugin: 'time-left', key: 'memory' } as const, null)
+const mac = atom({ plugin: 'time-left', key: 'mac' } as const, null)
 const work = atom({ plugin: 'time-left', key: 'work' } as const, NO_WORK)
 const own = atom({ plugin: 'time-left', key: 'own' } as const, [])
 
@@ -32,10 +34,9 @@ const ALERT_AFTER_MS = 60_000
 /** Many prompts are answered at once, by the person or by auto mode. */
 const WAIT_ALERT_MS = 10_000
 const BATTERY_EVERY_MS = 60_000
-/** How full a chat is when Claude may soon sum it up to make room. */
-const NEARLY_FULL = 80
+const MAC_EVERY_MS = 10_000
 
-const HELP = 'Use /time-left to move it. Add "jokes", "alerts" or "battery" to switch those on or off, "add Label: message" to make your own button, or "remove Label" to delete it.'
+const HELP = 'Use /time-left to move it. Add "jokes", "alerts", "battery" or "bars" to switch those on or off, "add Label: message" to make your own button, or "remove Label" to delete it.'
 
 const PROMPT = `When you keep a task list with mcp__ccd_turn__update_plan, the person sees a live time estimate worked out from it. Mark each step finished as soon as it is, alongside your next tool call, and never several late at once. If the work turns out bigger or smaller than planned, send the changed list right away.`
 
@@ -97,6 +98,13 @@ async function checkBattery($: EngineInterface) {
   const output = await (async () => (await $.process.run(['/usr/bin/pmset', '-g', 'batt'], { timeoutMs: 5000 })).stdout)().catch(() => '')
   const at = await $.clock.now()
   await update($, battery, old => readBattery(output, old, at))
+}
+
+/** Only macOS answers this; anywhere else there is no bar for it. */
+async function checkMac($: EngineInterface) {
+  if (!(await read($, settings)).bars) return
+  const output = await (async () => (await $.process.run(['/usr/sbin/sysctl', '-n', 'kern.memorystatus_level'], { timeoutMs: 5000 })).stdout)().catch(() => '')
+  await update($, mac, () => readMac(output))
 }
 
 async function status($: EngineInterface): Promise<Status> {
@@ -170,6 +178,25 @@ async function reset($: EngineInterface) {
 
 const openSteps = (list: Plan | null) => (list ? list.done.filter(isDone => !isDone).length : 0)
 
+async function meterBars($: EngineInterface, { Box, Text }: Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text'>, isTerminal: boolean) {
+  if (!(await read($, settings)).bars) return null
+  const shown = meters({ chat: await read($, memory), mac: await read($, mac), limit: await read($, limit), battery: await read($, battery), now: await read($, now) })
+  if (shown.length === 0) return null
+  return (
+    <Box flexDirection="row" flexWrap="wrap" alignItems="center" columnGap={2}>
+      {shown.map(({ label, percent, isWarning }) => (
+        <Box key={label} flexDirection="row" alignItems="center" gap={1}>
+          <Text dimColor>{label}</Text>
+          <Box width={8} height={isTerminal ? 1 : 0.3} backgroundColor={isTerminal ? 'userMessageBackground' : 'promptBorder'}>
+            <Box width={`${percent}%`} height={isTerminal ? 1 : 0.3} backgroundColor={isWarning ? 'warning' : 'claude'} />
+          </Box>
+          {isWarning ? <Text color="warning">{`${percent}%`}</Text> : <Text dimColor>{`${percent}%`}</Text>}
+        </Box>
+      ))}
+    </Box>
+  )
+}
+
 async function followUpButtons($: EngineInterface, { Box, Button, Text }: Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Button' | 'Text'>) {
   const picks = await read($, chosen)
   const isWorking = (await read($, startedAt)) !== null
@@ -207,14 +234,16 @@ export const register: Register = on => {
   let isBatteryTold = false
   let isLowTold = false
   let batteryCheckedAt = 0
+  let macCheckedAt = 0
 
   on('session.start', async ($, e, next) => {
     await reset($)
-    const saved = (await $.store.get('settings').catch(() => undefined)) as { jokes?: unknown; alerts?: unknown; battery?: unknown } | undefined
-    await update($, settings, () => ({ jokes: saved?.jokes !== false, alerts: saved?.alerts !== false, battery: saved?.battery !== false }))
+    const saved = (await $.store.get('settings').catch(() => undefined)) as { jokes?: unknown; alerts?: unknown; battery?: unknown; bars?: unknown } | undefined
+    await update($, settings, () => ({ jokes: saved?.jokes !== false, alerts: saved?.alerts !== false, battery: saved?.battery !== false, bars: saved?.bars !== false }))
+    void checkMac($)
     const mine = savedOwn(await $.store.get('buttons').catch(() => undefined))
     await update($, own, () => mine)
-    await $.command.register({ name: 'time-left', description: 'Move the time estimate, make your own buttons, or switch jokes, alerts or battery on or off' })
+    await $.command.register({ name: 'time-left', description: 'Move the time estimate, make your own buttons, or switch jokes, alerts, battery or bars on or off' })
     if ((await $.store.get('place')) === 'panel') {
       await update($, place, () => 'panel' as const)
       void $.ui.open({ id: PANEL, title: 'Time left' })
@@ -234,7 +263,7 @@ export const register: Register = on => {
 
   on('command.run', { command: 'time-left' }, async ($, e) => {
     const word = e.args.trim()
-    if (word === 'jokes' || word === 'alerts' || word === 'battery') {
+    if (word === 'jokes' || word === 'alerts' || word === 'battery' || word === 'bars') {
       // Another session may have saved the other setting since this one started.
       const saved = (await $.store.get('settings').catch(() => undefined)) as object | undefined
       await update($, settings, old => ({ ...old, ...saved, [word]: !old[word] }))
@@ -244,6 +273,7 @@ export const register: Register = on => {
         await update($, battery, () => null)
         await checkBattery($)
       }
+      if (word === 'bars') await checkMac($)
       return { text: `Time left ${word} ${word === 'battery' ? 'is' : 'are'} now ${changed[word] ? 'on' : 'off'}.` }
     }
     const [, verb, rest = ''] = word.match(/^(add|remove)(?:\s+(.*))?$/s) ?? []
@@ -309,9 +339,10 @@ export const register: Register = on => {
       await update($, work, () => NO_WORK)
       await update($, battery, () => null)
       isLateTold = false
-      batteryCheckedAt = at
+      batteryCheckedAt = macCheckedAt = at
       // Not awaited: Claude's start must not wait on it.
       void checkBattery($)
+      void checkMac($)
       const usage = await $.session.usage().catch(() => null)
       // This reading can be old, so the pace is counted from the first one in the task.
       await update($, limit, old => (usage ? readLimit(usage.rateLimits) : old && { ...old, from: null }))
@@ -321,6 +352,10 @@ export const register: Register = on => {
         if (t - batteryCheckedAt >= BATTERY_EVERY_MS) {
           batteryCheckedAt = t
           await checkBattery($)
+        }
+        if (t - macCheckedAt >= MAC_EVERY_MS) {
+          macCheckedAt = t
+          await checkMac($)
         }
         const power = await read($, battery)
         if (power === null || power.isPluggedIn) isBatteryTold = isLowTold = false
@@ -445,6 +480,7 @@ export const register: Register = on => {
         </Box>
         {notes.map(note => (note.isWarning ? <Text key={note.text} color="warning">{note.text}</Text> : <Text key={note.text} dimColor>{note.text}</Text>))}
         {value !== undefined && <Progress label="Task" value={value} />}
+        {await meterBars($, elements, e.surface === 'terminal')}
         {hasFollowUps && (await followUpButtons($, elements))}
       </Box>
     )
@@ -461,6 +497,7 @@ export const register: Register = on => {
         <Text>{text}</Text>
         {notes.map(note => (note.isWarning ? <Text key={note.text} color="warning">{note.text}</Text> : <Text key={note.text} dimColor>{note.text}</Text>))}
         {value !== undefined && <Progress label="Task" value={value} />}
+        {await meterBars($, elements, e.surface === 'terminal')}
         {hasFollowUps && (await followUpButtons($, elements))}
         <Button key="move" label="Move above message box" onPress={() => move($)} />
       </Box>

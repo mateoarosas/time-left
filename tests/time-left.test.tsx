@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { clock } from '../hooks/estimate'
 
 const TOOL = 'mcp__ccd_turn__update_plan'
 const BAND = {
@@ -218,7 +219,8 @@ function job($: any, on: any) {
   let isFailing = false
   let reply: object = {}
   let power = 'desktop, no battery'
-  on('process.run', () => ({ value: { exitCode: 0, stdout: power, stderr: '' } }))
+  let free = ''
+  on('process.run', (_: any, e: any) => ({ value: { exitCode: 0, stdout: JSON.stringify(e).includes('memorystatus_level') ? free : power, stderr: '' } }))
   on('tool.call', () => (isFailing ? { result: {}, isError: true, text: 'Exit code 1', ...reply } : { result: {}, ...reply }))
   on('prompt.submit', async (_: any, e: any) => (sent.push(e), await hold, { text: e.text }))
   on('session.end', (_: any, e: any) => e)
@@ -232,6 +234,8 @@ function job($: any, on: any) {
       rateLimits = [{ kind: 'five_hour', percentUsed, resetsAt }]
       return $.session.measure({ context: {}, rateLimits, changed: ['rateLimits'] })
     },
+    /** Sets how much of the Mac's memory is free, as macOS prints it. */
+    macFree: (output: string) => (free = output),
     charge: (percent: number, source = 'Battery') => (power = `Now drawing from '${source} Power'\n -InternalBattery-0 (id=1)\t${percent}%; discharging; 2:00 remaining present: true`),
     tool: async (tool: string, input: object = {}, fails = false, answer: object = {}) => {
       isFailing = fails
@@ -466,7 +470,7 @@ test('a long task alerts even when a follow-up goes next, and settings saved els
 
   saved.set('settings', { jokes: true, alerts: false })
   await $.command.run({ command: 'time-left', args: 'jokes' } as never)
-  expect(saved.get('settings')).toEqual({ jokes: false, alerts: false, battery: true })
+  expect(saved.get('settings')).toEqual({ jokes: false, alerts: false, battery: true, bars: true })
   await ui.unmount()
 })
 
@@ -479,7 +483,7 @@ test('warns once when the 5-hour limit is close, and forgets it after the reset'
   await send({ items })
   await use(89)
   await wait(2)
-  expect(await says(/limit/)).toBe(false)
+  expect(await says(/limit (\d|reached)/)).toBe(false)
   await use(92.5)
   await wait(3)
   expect(await says(/^Boss, I'm almost out of hours\.$/)).toBe(true)
@@ -493,12 +497,12 @@ test('warns once when the 5-hour limit is close, and forgets it after the reset'
   expect(await says(/boss/i)).toBe(false)
   expect(await says(/^5-hour limit reached/)).toBe(true)
   await use(100, '1970-01-01T00:00:01Z')
-  expect(await says(/limit/)).toBe(false)
+  expect(await says(/limit (\d|reached)/)).toBe(false)
   await use(100)
-  expect(await says(/limit/)).toBe(true)
+  expect(await says(/limit (\d|reached)/)).toBe(true)
   // Nothing ticks between tasks, so a countdown would freeze.
   await end()
-  expect(await says(/limit/)).toBe(false)
+  expect(await says(/limit (\d|reached)/)).toBe(false)
   await ui.unmount()
 })
 
@@ -512,7 +516,7 @@ test('says when a task may outlast the limit, from how fast this one uses it', a
   await send({ items })
   await wait(60)
   await use(72)
-  expect(await says(/limit/)).toBe(false)
+  expect(await says(/limit (\d|reached)/)).toBe(false)
   // 10 points a minute: 20 more last 2 minutes, and about 4 are needed.
   await use(80)
   expect(await says(/^5-hour limit 80% used · may run out before this is done/)).toBe(true)
@@ -683,7 +687,7 @@ test('counts the battery a task used, and warns once when it is low', async ($, 
   await start()
   await send({ items })
   await wait(5)
-  expect(await says(/Battery/)).toBe(false)
+  expect(await says(/Battery \d/)).toBe(false)
   charge(78)
   await wait(60)
   expect(await says(/^Battery 78% · this task used 2%$/)).toBe(true)
@@ -699,14 +703,14 @@ test('counts the battery a task used, and warns once when it is low', async ($, 
   expect(alerts.filter(alert => alert.title === 'Battery is low').length).toBe(1)
   charge(16, 'AC')
   await wait(60)
-  expect(await says(/Battery/)).toBe(false)
+  expect(await says(/Battery \d/)).toBe(false)
 
   charge(15)
   await wait(60)
   expect(await says(/^Battery 15%$/)).toBe(true)
   await $.command.run({ command: 'time-left', args: 'battery' } as never)
   await wait(61)
-  expect(await says(/Battery/)).toBe(false)
+  expect(await says(/Battery \d/)).toBe(false)
   await end('aborted')
   await ui.unmount()
 })
@@ -847,4 +851,38 @@ test('still warns at 15% after saying the battery may not last', async ($, on) =
   const power = alerts.filter(({ title }) => /Battery/.test(title))
   expect(power.map(({ title }) => title)).toEqual(['Battery may not last', 'Battery is low'])
   expect(power[0].key).toBe('time-left:battery')
+})
+
+test('bars show each reading, follow it, and can be switched off', async ($, on) => {
+  const { saved, start, wait, use, fill, charge, macFree, mount } = job($, on)
+  const ui = await mount()
+  const say = (args: string) => $.command.run({ command: 'time-left', args } as never)
+  const percents = async () => (await ui.findAll({ type: 'Text', text: /^\d+%$/ })).map((found: { text: string }) => found.text)
+  expect(await percents()).toEqual([])
+
+  macFree('18\n')
+  charge(76)
+  await start()
+  await use(30)
+  await fill(45)
+  await wait(1)
+  expect(await percents()).toEqual(['45%', '82%', '30%', '76%'])
+  macFree('60\n')
+  await wait(10)
+  expect(await percents()).toEqual(['45%', '40%', '30%', '76%'])
+
+  // A computer that is not a Mac answers with nothing useful.
+  macFree('sysctl: unknown oid')
+  await wait(10)
+  expect(await percents()).toEqual(['45%', '30%', '76%'])
+
+  await say('bars')
+  expect(await percents()).toEqual([])
+  expect((saved.get('settings') as { bars: boolean }).bars).toBe(false)
+  await ui.unmount()
+})
+
+test('long times read in hours', () => {
+  expect(clock(3_599_000)).toBe('59m 59s')
+  expect(clock(462 * 60_000)).toBe('7h 42m')
 })

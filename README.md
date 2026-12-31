@@ -14,10 +14,10 @@ Claude, but it's your contractor. It quotes you a time, runs late, blames the wa
 - **When you're done** buttons line up what comes next, and change with what Claude just did: *Fix the failing tests* after a failed test run, *Finish the rest* if it stopped partway, *Short version?* if it only read things, *Save our place* when you're close to a limit. Pick as many as you like. They go as one message once Claude has finished; press one again to take it back. If Claude stops partway, they wait for you to press **Send**. Between tasks, pick and press **Send**, or leave them for the end of the next task.
 - **Make your own buttons:** `/time-left add Ship it: Commit this and write a short summary`. `/time-left remove Ship it` deletes it. Up to six, kept for every session.
 - **Battery (Mac laptops):** while unplugged, shows how much charge went down during the task, and warns you at 15% or when it may not last. Everything running on your Mac counts, not just Claude.
-- Tells you when the chat's memory is 80% full.
+- **Bars** for how full this chat's memory is, how much of your Mac's memory is in use, how much of your 5-hour limit is gone, and your battery. Each shows only when there is a reading, and turns to the warning color when it's nearly full (or the battery is low). It also tells you when the chat's memory is 80% full.
 - Sends a notification when a task of a minute or more finishes or stops partway, or runs far past its quote. It's meant for when you've stepped away, so you may not see it if you're watching.
 - On a Claude subscription, warns you when your 5-hour usage limit is 90% used, or when this task may not finish before it runs out.
-- `/time-left jokes`, `/time-left alerts` and `/time-left battery` switch each one on or off.
+- `/time-left jokes`, `/time-left alerts`, `/time-left battery` and `/time-left bars` switch each one on or off.
 - Sits alongside other add-ons that use the same space.
 - **Move to side** puts it in a side panel. `/time-left` switches between the two spots, and your choice is remembered.
 
@@ -60,6 +60,7 @@ The estimate mixes your usual time per step with the pace of the current task. E
 - Adds a short note to Claude's instructions, asking it to tick off each step as soon as it is done.
 - Reads your 5-hour usage, how full the chat is, which tools Claude uses, the text and output of its terminal commands (only to spot test runs and how they went), and whether Claude is working or waiting on you. None of it is saved.
 - On a Mac, runs `pmset -g batt` about once a minute while Claude works, to read the battery. `/time-left battery` stops that.
+- On a Mac, runs `sysctl -n kern.memorystatus_level` about every 10 seconds while Claude works, to read how much memory is free. Between tasks the Mac bar keeps its last reading. This is the system's own measure, so it can be several points off what Activity Monitor shows. `/time-left bars` stops that.
 - Saves the average step time of your last 50 tasks, where you put the line, your own buttons, and your settings, on your computer.
 - Sends nothing anywhere, apart from the button messages, which go to Claude in your session.
 
