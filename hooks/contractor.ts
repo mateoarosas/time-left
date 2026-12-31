@@ -1,25 +1,5 @@
+import type { Receipt } from '../types'
 import { clock } from './estimate'
-
-/** What the person can line up for when Claude is done. */
-export const FOLLOW_UPS = [
-  {
-    id: 'tests',
-    label: 'Run the tests',
-    text: 'Run the tests that cover what you just changed and tell me the results. If there are none, say so instead of writing any.',
-  },
-  { id: 'explain', label: 'What changed?', text: 'Explain what you just changed, in plain language and a few sentences.' },
-  {
-    id: 'check',
-    label: 'You sure about that?',
-    text: 'Double-check the work you just did. Look for anything unfinished, untested, or claimed but not verified, and tell me what you find before changing anything.',
-  },
-] as const
-
-/** One message for everything chosen, so Claude answers it all in one go. */
-export function message(ids: readonly string[]) {
-  const texts = FOLLOW_UPS.filter(({ id }) => ids.includes(id)).map(({ text }) => text)
-  return texts.length > 1 ? texts.map((text, i) => `${i + 1}. ${text}`).join('\n') : (texts[0] ?? '')
-}
 
 const LATE = [
   'Running a bit behind, boss. Traffic.',
@@ -50,4 +30,5 @@ export function finished(quote: number, took: number) {
   return took < quote * 0.75 ? "Done early. Don't get used to it." : 'Right on time. Write that down.'
 }
 
-export const receipt = (quote: number, took: number) => `Quoted ${amount(quote)} · took ${clock(took)}`
+export const receipt = ({ quote, took, battery }: Receipt) =>
+  `Quoted ${amount(quote)} · took ${clock(took)}${battery ? ` · used ${battery}% battery` : ''}`

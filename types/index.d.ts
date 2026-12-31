@@ -19,7 +19,16 @@ export type Limit = {
   /** This task's first reading, which its pace is counted from; null until Claude first replies. */
   from: { used: number; at: number } | null
 }
-export type Receipt = { quote: number; took: number }
+export type Receipt = { quote: number; took: number; battery: number }
+export type Battery = {
+  percent: number
+  isPluggedIn: boolean
+  /** This task's first reading on battery, which its use is counted from. */
+  from: { percent: number; at: number }
+}
+export type Button = { id: string; label: string; text: string }
+/** What Claude has done in the latest task, so the buttons can fit it. */
+export type Work = { hasTools: boolean; hasEdits: boolean; tests: 'passed' | 'failed' | null }
 
 declare module 'claude-code' {
   interface PluginState {
@@ -36,8 +45,14 @@ declare module 'claude-code' {
       receipt: Receipt | null
       limit: Limit | null
       /** The follow-ups to send, as one message, once Claude is done. */
-      chosen: readonly string[]
-      settings: { jokes: boolean; alerts: boolean }
+      chosen: readonly Button[]
+      settings: { jokes: boolean; alerts: boolean; battery: boolean }
+      battery: Battery | null
+      /** How full the chat is, in percent. */
+      memory: number | null
+      work: Work
+      /** The buttons the person added. */
+      own: readonly Button[]
     }
   }
 }

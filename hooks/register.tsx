@@ -1,12 +1,15 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import { FOLLOW_UPS, amount, finished, message, receipt as receiptText, waiting as waitingLine, working } from './contractor'
+import { LOW, batteryNote, batteryUsed, readBattery } from './battery'
+import { MOST_OWN, NO_WORK, message, readOwn, savedOwn, stillFits, suggest, withTool } from './buttons'
+import { amount, finished, receipt as receiptText, waiting as waitingLine, working } from './contractor'
 import { applyCall, clock, readCall, remaining, usualStep, view } from './estimate'
 import { CLOSE, limitNote, readLimit, withPace } from './limit'
-import type { Place, Plan } from '../types'
+import type { Button as FollowUp, Place, Plan } from '../types'
 
 const PANEL = 'time-left'
+const PLAN_TOOL = 'mcp__ccd_turn__update_plan'
 const plan = atom({ plugin: 'time-left', key: 'plan' } as const, null)
 /** The list from an earlier turn, which Claude may carry on without sending it again. */
 const earlier = atom({ plugin: 'time-left', key: 'earlier' } as const, null)
@@ -18,10 +21,21 @@ const waiting = atom({ plugin: 'time-left', key: 'waiting' } as const, null)
 const receipt = atom({ plugin: 'time-left', key: 'receipt' } as const, null)
 const limit = atom({ plugin: 'time-left', key: 'limit' } as const, null)
 const chosen = atom({ plugin: 'time-left', key: 'chosen' } as const, [])
-const settings = atom({ plugin: 'time-left', key: 'settings' } as const, { jokes: true, alerts: true })
+const settings = atom({ plugin: 'time-left', key: 'settings' } as const, { jokes: true, alerts: true, battery: true })
+const battery = atom({ plugin: 'time-left', key: 'battery' } as const, null)
+const memory = atom({ plugin: 'time-left', key: 'memory' } as const, null)
+const work = atom({ plugin: 'time-left', key: 'work' } as const, NO_WORK)
+const own = atom({ plugin: 'time-left', key: 'own' } as const, [])
 
 /** Shorter turns are over before anyone has walked away. */
 const ALERT_AFTER_MS = 60_000
+/** Many prompts are answered at once, by the person or by auto mode. */
+const WAIT_ALERT_MS = 10_000
+const BATTERY_EVERY_MS = 60_000
+/** How full a chat is when Claude may soon sum it up to make room. */
+const NEARLY_FULL = 80
+
+const HELP = 'Use /time-left to move it. Add "jokes", "alerts" or "battery" to switch those on or off, "add Label: message" to make your own button, or "remove Label" to delete it.'
 
 const PROMPT = `When you keep a task list with mcp__ccd_turn__update_plan, the person sees a live time estimate worked out from it. Mark each step finished as soon as it is, alongside your next tool call, and never several late at once. If the work turns out bigger or smaller than planned, send the changed list right away.`
 
@@ -48,7 +62,8 @@ async function move($: EngineInterface) {
   return to
 }
 
-type Status = { say?: string; text: string; limitText?: string; value?: number; hasFollowUps: boolean }
+type Note = { say?: string; text: string; isWarning: boolean }
+type Status = { say?: string; text: string; notes: Note[]; value?: number; hasFollowUps: boolean }
 
 async function readNote($: EngineInterface) {
   const time = await read($, now)
@@ -58,45 +73,73 @@ async function readNote($: EngineInterface) {
   return limitNote(await read($, limit), time, at, current && remaining(current, at))
 }
 
+async function readBatteryNote($: EngineInterface) {
+  const current = await read($, plan)
+  const at = await read($, now)
+  return batteryNote(await read($, battery), at, current && remaining(current, (await read($, waiting))?.since ?? at))
+}
+
+const memoryNote = (full: number | null): Note[] => (full !== null && full >= NEARLY_FULL ? [{ text: `Chat memory ${full}% full`, isWarning: true }] : [])
+
+async function readNotes($: EngineInterface): Promise<Note[]> {
+  const usage = await readNote($)
+  const power = await readBatteryNote($)
+  return [
+    ...(usage ? [{ ...usage, isWarning: true }] : []),
+    ...(power ? [power] : []),
+    ...memoryNote(await read($, memory)),
+  ]
+}
+
+/** Only macOS has pmset; anywhere else this finds no battery. */
+async function checkBattery($: EngineInterface) {
+  if (!(await read($, settings)).battery) return
+  const output = await (async () => (await $.process.run(['/usr/bin/pmset', '-g', 'batt'], { timeoutMs: 5000 })).stdout)().catch(() => '')
+  const at = await $.clock.now()
+  await update($, battery, old => readBattery(output, old, at))
+}
+
 async function status($: EngineInterface): Promise<Status> {
   const start = await read($, startedAt)
   const isJoking = (await read($, settings)).jokes
   if (start === null) {
     const last = await read($, receipt)
+    const notes = memoryNote(await read($, memory))
     // A held message must stay in sight, so it can be taken back.
-    if (last === null) return { text: 'Time left is on', hasFollowUps: (await read($, chosen)).length > 0 }
-    return { say: isJoking ? finished(last.quote, last.took) : undefined, text: receiptText(last.quote, last.took), hasFollowUps: true }
+    if (last === null) return { text: 'Time left is on', notes, hasFollowUps: openSteps(await read($, earlier)) > 1 || (await read($, work)).hasTools || (await read($, own)).length > 0 || (await read($, chosen)).length > 0 }
+    return { say: isJoking ? finished(last.quote, last.took) : undefined, text: receiptText(last), notes, hasFollowUps: true }
   }
 
-  const note = await readNote($)
+  const notes = await readNotes($)
   const current = await read($, plan)
   const at = await read($, now)
   const held = await read($, waiting)
   if (held) {
-    return { say: isJoking ? waitingLine(held.on) : undefined, text: `Waiting on you for ${clock(at - held.since)}`, limitText: note?.text, hasFollowUps: true }
+    return { say: isJoking ? waitingLine(held.on) : undefined, text: `Waiting on you for ${clock(at - held.since)}`, notes, hasFollowUps: true }
   }
   const stepsLeft = current ? current.done.filter(isDone => !isDone).length : 0
-  const say = isJoking ? (note?.say ?? working(await read($, quote), at - start, stepsLeft)) : undefined
+  const say = isJoking ? (notes.find(note => note.say)?.say ?? working(await read($, quote), at - start, stepsLeft)) : undefined
   const shown = current ? view(current, at) : { text: `${clock(at - start)} elapsed · no steps to estimate from yet` }
-  return { ...shown, say, limitText: note?.text, hasFollowUps: true }
+  return { ...shown, say, notes, hasFollowUps: true }
 }
 
 /** Held for a moment so a client can drop it if the person is back; a terminal raises it at once. */
-async function alert($: EngineInterface, title: string, text: string) {
-  if ((await read($, settings)).alerts) await $.ui.notify(text, { title, key: 'time-left', delayMs: 3000, untilBack: true }).catch(() => undefined)
+async function alert($: EngineInterface, kind: 'task' | 'battery' | 'limit' | 'wait', title: string, text: string) {
+  if ((await read($, settings)).alerts) await $.ui.notify(text, { title, key: `time-left:${kind}`, delayMs: 3000, untilBack: true }).catch(() => undefined)
 }
 
 async function send($: EngineInterface, consent?: string) {
-  let ids: readonly string[] = []
+  let picks: readonly FollowUp[] = []
   await update($, chosen, old => {
-    ids = old
+    picks = old
     return []
   })
-  if (ids.length === 0) return
+  if (!consent) picks = picks.filter(stillFits(await read($, work)))
+  if (picks.length === 0) return
   const failed = () => $.ui.toast('Could not send your follow-up')
   // Not awaited: it resolves only once the session is idle, which a hook would hold up.
   void $.prompt
-    .submit({ text: message(ids), asUser: true, ...(consent && { consent }) })
+    .submit({ text: message(picks), asUser: true, ...(consent && { consent }) })
     .then(result => (result.drop === undefined ? undefined : failed()), failed)
 }
 
@@ -120,22 +163,34 @@ async function reset($: EngineInterface) {
   await update($, waiting, () => null)
   await update($, receipt, () => null)
   await update($, chosen, () => [])
+  await update($, work, () => NO_WORK)
+  await update($, battery, () => null)
+  await update($, memory, () => null)
 }
 
 const openSteps = (list: Plan | null) => (list ? list.done.filter(isDone => !isDone).length : 0)
 
 async function followUpButtons($: EngineInterface, { Box, Button, Text }: Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Button' | 'Text'>) {
-  const ids = await read($, chosen)
+  const picks = await read($, chosen)
   const isWorking = (await read($, startedAt)) !== null
-  const toggle = (id: string) => update($, chosen, old => (old.includes(id) ? old.filter(other => other !== id) : [...old, id]))
+  const isPicked = (id: string) => picks.some(pick => pick.id === id)
+  const toggle = (button: FollowUp) => update($, chosen, old => (old.some(({ id }) => id === button.id) ? old.filter(({ id }) => id !== button.id) : [...old, button]))
+  const fitting = suggest(await read($, work), {
+    isWorking,
+    isPartway: !isWorking && openSteps(await read($, earlier)) > 1,
+    isRunningOut: (await readNotes($)).some(note => note.isWarning),
+  })
+  const buttons = [...fitting, ...(await read($, own))]
+  // A pick that no longer fits stays, so it can be taken back.
+  const shown = [...buttons, ...picks.filter(pick => !buttons.some(({ id }) => id === pick.id))]
 
   return (
     <Box flexDirection="row" flexWrap="wrap" alignItems="center" gap={1}>
       <Text dimColor>{isWorking ? "When you're done:" : 'Next:'}</Text>
-      {FOLLOW_UPS.map(({ id, label }) => (
-        <Button key={id} variant={ids.includes(id) ? 'primary' : 'secondary'} label={ids.includes(id) ? `✓ ${label}` : label} onPress={() => toggle(id)} />
+      {shown.map(button => (
+        <Button key={button.id} variant={isPicked(button.id) ? 'primary' : 'secondary'} label={isPicked(button.id) ? `✓ ${button.label}` : button.label} onPress={() => toggle(button)} />
       ))}
-      {!isWorking && ids.length > 0 && <Button key="send" variant="primary" label="Send" onPress={() => send($, 'Pressed "Send"')} />}
+      {!isWorking && picks.length > 0 && <Button key="send" variant="primary" label="Send" onPress={() => send($, 'Pressed "Send"')} />}
     </Box>
   )
 }
@@ -146,12 +201,20 @@ export const register: Register = on => {
   /** The usage window already warned about, by when it resets: once for the rough guess, once for being close. */
   let paceToldUntil = 0
   let closeToldUntil = 0
+  /** When the wait already alerted about began. */
+  let waitTold = 0
+  /** Once for the rough guess, once for being low. */
+  let isBatteryTold = false
+  let isLowTold = false
+  let batteryCheckedAt = 0
 
   on('session.start', async ($, e, next) => {
     await reset($)
-    const saved = (await $.store.get('settings').catch(() => undefined)) as { jokes?: unknown; alerts?: unknown } | undefined
-    await update($, settings, () => ({ jokes: saved?.jokes !== false, alerts: saved?.alerts !== false }))
-    await $.command.register({ name: 'time-left', description: 'Move the time estimate, or add "jokes" or "alerts" to switch those on or off' })
+    const saved = (await $.store.get('settings').catch(() => undefined)) as { jokes?: unknown; alerts?: unknown; battery?: unknown } | undefined
+    await update($, settings, () => ({ jokes: saved?.jokes !== false, alerts: saved?.alerts !== false, battery: saved?.battery !== false }))
+    const mine = savedOwn(await $.store.get('buttons').catch(() => undefined))
+    await update($, own, () => mine)
+    await $.command.register({ name: 'time-left', description: 'Move the time estimate, make your own buttons, or switch jokes, alerts or battery on or off' })
     if ((await $.store.get('place')) === 'panel') {
       await update($, place, () => 'panel' as const)
       void $.ui.open({ id: PANEL, title: 'Time left' })
@@ -171,15 +234,34 @@ export const register: Register = on => {
 
   on('command.run', { command: 'time-left' }, async ($, e) => {
     const word = e.args.trim()
-    if (word === 'jokes' || word === 'alerts') {
+    if (word === 'jokes' || word === 'alerts' || word === 'battery') {
       // Another session may have saved the other setting since this one started.
       const saved = (await $.store.get('settings').catch(() => undefined)) as object | undefined
       await update($, settings, old => ({ ...old, ...saved, [word]: !old[word] }))
       const changed = await read($, settings)
       await $.store.set('settings', changed)
-      return { text: `Time left ${word} are now ${changed[word] ? 'on' : 'off'}.` }
+      if (word === 'battery') {
+        await update($, battery, () => null)
+        await checkBattery($)
+      }
+      return { text: `Time left ${word} ${word === 'battery' ? 'is' : 'are'} now ${changed[word] ? 'on' : 'off'}.` }
     }
-    if (word) return { text: 'Use /time-left to move it, /time-left jokes or /time-left alerts to switch those on or off.' }
+    const [, verb, rest = ''] = word.match(/^(add|remove)(?:\s+(.*))?$/s) ?? []
+    if (verb) {
+      // Another session may have added a button since this one started.
+      const mine = savedOwn(await $.store.get('buttons').catch(() => undefined))
+      const button = verb === 'add' ? readOwn(rest) : mine.find(({ label }) => label.toLowerCase() === rest.trim().toLowerCase())
+      if (!button) return { text: verb === 'add' ? 'Write it as: /time-left add Label: message. The label can be up to 30 characters.' : `No button of yours is called "${rest.trim()}".${mine.length ? ` You have: ${mine.map(({ label }) => label).join(', ')}.` : ''}` }
+      if (verb === 'add' && button.text.startsWith('/')) return { text: 'A button sends Claude a message, so it cannot run a slash command. Describe what you want in words.' }
+      const others = mine.filter(({ id }) => id !== button.id)
+      if (verb === 'add' && others.length >= MOST_OWN) return { text: `You already have ${MOST_OWN} buttons. Remove one first.` }
+      const changed = verb === 'add' ? [...others, button] : others
+      await $.store.set('buttons', changed)
+      await update($, own, () => changed)
+      await update($, chosen, old => (verb === 'add' ? old.map(pick => (pick.id === button.id ? button : pick)) : old.filter(({ id }) => id !== button.id)))
+      return { text: verb === 'add' ? `Added the button "${button.label}".` : `Removed the button "${button.label}".` }
+    }
+    if (word) return { text: HELP }
     return { text: (await move($)) === 'panel' ? 'Time left is now in a side panel.' : 'Time left is now above the message box.' }
   })
 
@@ -199,6 +281,7 @@ export const register: Register = on => {
     await update($, now, () => at)
     const taskAt = (await read($, waiting))?.since ?? at
     await update($, limit, old => withPace(readLimit(e.rateLimits), old, taskAt))
+    await update($, memory, () => e.context.percent ?? null)
 
     return next(e)
   })
@@ -223,20 +306,41 @@ export const register: Register = on => {
       await update($, startedAt, () => at)
       await update($, quote, () => null)
       await update($, waiting, () => null)
+      await update($, work, () => NO_WORK)
+      await update($, battery, () => null)
       isLateTold = false
+      batteryCheckedAt = at
+      // Not awaited: Claude's start must not wait on it.
+      void checkBattery($)
       const usage = await $.session.usage().catch(() => null)
       // This reading can be old, so the pace is counted from the first one in the task.
       await update($, limit, old => (usage ? readLimit(usage.rateLimits) : old && { ...old, from: null }))
       tick ??= $.clock.every(1000, async () => {
         const t = await $.clock.now()
         await update($, now, () => t)
+        if (t - batteryCheckedAt >= BATTERY_EVERY_MS) {
+          batteryCheckedAt = t
+          await checkBattery($)
+        }
+        const power = await read($, battery)
+        if (power === null || power.isPluggedIn) isBatteryTold = isLowTold = false
+        else if (!(power.percent <= LOW ? isLowTold : isBatteryTold) && (await readBatteryNote($))?.isWarning) {
+          isBatteryTold = true
+          isLowTold = power.percent <= LOW
+          await alert($, 'battery', power.percent <= LOW ? 'Battery is low' : 'Battery may not last', `${power.percent}% left and Claude is still working.`)
+        }
+        const held = await read($, waiting)
+        if (held && held.since !== waitTold && t - held.since >= WAIT_ALERT_MS) {
+          waitTold = held.since
+          await alert($, 'wait', 'Claude is waiting on you', waitingLine(held.on).includes('OK') ? 'It needs your OK to go on.' : 'It has a question for you.')
+        }
         const note = await readNote($)
         const usageNow = await read($, limit)
         const isClose = usageNow !== null && usageNow.used >= CLOSE
         if (note && usageNow && t >= (isClose ? closeToldUntil : paceToldUntil)) {
           paceToldUntil = usageNow.resetsAt
           if (isClose) closeToldUntil = usageNow.resetsAt
-          await alert($, 'Close to your usage limit', `${note.text}.`)
+          await alert($, 'limit', 'Close to your usage limit', `${note.text}.`)
         }
         const start = await read($, startedAt)
         const quoted = await read($, quote)
@@ -244,7 +348,7 @@ export const register: Register = on => {
         // The guess is often 2x off, so only well past that is worth an alert.
         if (t - start > quoted * 2 + ALERT_AFTER_MS) {
           isLateTold = true
-          await alert($, 'Running well past the guess', `Quoted ${amount(quoted)}, now at ${clock(t - start)}.`)
+          await alert($, 'task', 'Running well past the guess', `Quoted ${amount(quoted)}, now at ${clock(t - start)}.`)
         }
       })
     }
@@ -252,7 +356,17 @@ export const register: Register = on => {
     return next(e)
   })
 
-  on('tool.call', { tool: 'mcp__ccd_turn__update_plan' }, async ($, e, next) => {
+  // Watches only: the call and its answer pass through unchanged.
+  on('tool.call', async ($, e, next) => {
+    const answer = await next(e)
+    if (answer.deny === undefined && e.tool !== PLAN_TOOL) {
+      await update($, work, old => withTool(old, e, answer))
+    }
+
+    return answer
+  })
+
+  on('tool.call', { tool: PLAN_TOOL }, async ($, e, next) => {
     const answer = await next(e)
     if (e.agentId !== undefined || answer.deny !== undefined || answer.isError) return answer
 
@@ -281,6 +395,8 @@ export const register: Register = on => {
       tick?.cancel()
       tick = undefined
       await resume($)
+      await checkBattery($)
+      const charge = batteryUsed(await read($, battery))
       const last = await read($, plan)
       // Null when the mod was loaded partway through the turn, so there is nothing to quote or learn from.
       const start = await read($, startedAt)
@@ -295,12 +411,12 @@ export const register: Register = on => {
       const isDone = e.reason === 'answer' && open <= 1
       // A side question has no list of its own, so the unfinished one still counts.
       if (isDone && openSteps(last ?? (await read($, earlier))) <= 1) await send($)
-      if (isDone && last && quoted !== null) await update($, receipt, () => ({ quote: quoted, took }))
+      if (isDone && last && quoted !== null) await update($, receipt, () => ({ quote: quoted, took, battery: charge }))
       // The receipt before it would read as this task's result.
       else if (last || took >= ALERT_AFTER_MS) await update($, receipt, () => null)
       if (took >= ALERT_AFTER_MS && e.reason !== 'aborted') {
-        const detail = isDone && last && quoted !== null ? receiptText(quoted, took) : `Worked for ${clock(took)}`
-        await alert($, isDone ? 'Claude is done' : 'Claude stopped partway', detail)
+        const detail = isDone && last && quoted !== null ? receiptText({ quote: quoted, took, battery: charge }) : `Worked for ${clock(took)}`
+        await alert($, 'task', isDone ? 'Claude is done' : 'Claude stopped partway', detail)
       }
       const steps = last ? last.finished + open : 0
       if (isDone && start !== null && steps > 0) {
@@ -317,7 +433,7 @@ export const register: Register = on => {
 
     const elements = $.ui.resolve(e)
     const { Box, Button, Progress, Text } = elements
-    const { say, text, limitText, value, hasFollowUps } = await status($)
+    const { say, text, notes, value, hasFollowUps } = await status($)
 
     return (
       <Box flexDirection="column">
@@ -327,7 +443,7 @@ export const register: Register = on => {
           <Box flexGrow={1} />
           <Button key="move" plain dimColor label="Move to side" onPress={() => move($)} />
         </Box>
-        {limitText && <Text color="warning">{limitText}</Text>}
+        {notes.map(note => (note.isWarning ? <Text key={note.text} color="warning">{note.text}</Text> : <Text key={note.text} dimColor>{note.text}</Text>))}
         {value !== undefined && <Progress label="Task" value={value} />}
         {hasFollowUps && (await followUpButtons($, elements))}
       </Box>
@@ -337,13 +453,13 @@ export const register: Register = on => {
   on('ui.render', { component: 'Pane', requestId: PANEL }, async ($, e) => {
     const elements = $.ui.resolve(e)
     const { Box, Button, Progress, Text } = elements
-    const { say, text, limitText, value, hasFollowUps } = await status($)
+    const { say, text, notes, value, hasFollowUps } = await status($)
 
     return (
       <Box flexDirection="column" gap={1}>
         {say && <Text bold>{say}</Text>}
         <Text>{text}</Text>
-        {limitText && <Text color="warning">{limitText}</Text>}
+        {notes.map(note => (note.isWarning ? <Text key={note.text} color="warning">{note.text}</Text> : <Text key={note.text} dimColor>{note.text}</Text>))}
         {value !== undefined && <Progress label="Task" value={value} />}
         {hasFollowUps && (await followUpButtons($, elements))}
         <Button key="move" label="Move above message box" onPress={() => move($)} />

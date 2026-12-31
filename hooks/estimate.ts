@@ -94,8 +94,8 @@ function left(ms: number | null) {
   if (ms === null) return 'wrapping up'
   const minutes = ms / 60000
   if (minutes < 0.75) return 'under a minute left'
-  // Half to double held the real time in about half of the replayed tasks.
-  return `~${Math.round(minutes)} min left (likely ${Math.max(1, Math.floor(minutes / 2))}–${Math.ceil(minutes * 2)})`
+  // A third to 2.5 times held the real time in 58% of 109 replayed tasks; half to double held it in 43%.
+  return `~${Math.round(minutes)} min left (likely ${Math.max(1, Math.floor(minutes / 3))}–${Math.ceil(minutes * 2.5)})`
 }
 
 export function view(plan: Plan, now: number) {

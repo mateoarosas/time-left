@@ -20,7 +20,7 @@ test('counts steps, ticks, estimates and clears', async ($, on) => {
 
   for (const surface of ['desktop', 'terminal', 'mobile', 'vscode'] as const) {
     const ui = await $.ui.mount({ ...BAND, surface } as never)
-    expect((await ui.find({ type: 'Text', text: /Step/ }))?.text).toBe('Step 1 of 4 · 0s elapsed · ~5 min left (likely 2–10)')
+    expect((await ui.find({ type: 'Text', text: /Step/ }))?.text).toBe('Step 1 of 4 · 0s elapsed · ~5 min left (likely 1–12)')
     await ui.unmount()
   }
 
@@ -28,14 +28,14 @@ test('counts steps, ticks, estimates and clears', async ($, on) => {
   const text = async () => (await ui.find({ type: 'Text', text: /Step/ }))?.text
 
   for (let i = 0; i < 60; i++) await clock.advance(1000)
-  expect(await text()).toBe('Step 1 of 4 · 1m 0s elapsed · ~4 min left (likely 1–8)')
+  expect(await text()).toBe('Step 1 of 4 · 1m 0s elapsed · ~4 min left (likely 1–10)')
 
   await $.tool.call({ tool: TOOL, advance: true } as never)
-  expect(await text()).toBe('Step 2 of 4 · 1m 0s elapsed · ~3 min left (likely 1–7)')
+  expect(await text()).toBe('Step 2 of 4 · 1m 0s elapsed · ~3 min left (likely 1–9)')
 
   // A subagent's own plan is not this one.
   await $.tool.call({ tool: TOOL, advance: true, agentId: 'a' } as never)
-  expect(await text()).toBe('Step 2 of 4 · 1m 0s elapsed · ~3 min left (likely 1–7)')
+  expect(await text()).toBe('Step 2 of 4 · 1m 0s elapsed · ~3 min left (likely 1–9)')
 
   await $.tool.call({ tool: TOOL, done: [2, 3], start: 4 } as never)
   expect(await text()).toBe('Step 4 of 4 · 1m 0s elapsed · under a minute left')
@@ -72,12 +72,12 @@ test('learns the usual pace from finished tasks only', async ($, on) => {
   }
 
   for (let i = 0; i < 3; i++) await run('aborted')
-  expect(await shown()).toBe('Step 1 of 4 · 0s elapsed · ~5 min left (likely 2–10)')
+  expect(await shown()).toBe('Step 1 of 4 · 0s elapsed · ~5 min left (likely 1–12)')
   // Stopping early to ask something is not a finished task.
   for (let i = 0; i < 3; i++) await run('answer', [])
-  expect(await shown()).toBe('Step 1 of 4 · 0s elapsed · ~5 min left (likely 2–10)')
+  expect(await shown()).toBe('Step 1 of 4 · 0s elapsed · ~5 min left (likely 1–12)')
   for (let i = 0; i < 3; i++) await run('answer')
-  expect(await shown()).toBe('Step 1 of 4 · 0s elapsed · ~11 min left (likely 5–22)')
+  expect(await shown()).toBe('Step 1 of 4 · 0s elapsed · ~11 min left (likely 3–27)')
 })
 
 test('moves to the panel and back, by button and by command', async ($, on) => {
@@ -149,14 +149,14 @@ test('copes with lists that are continued, replaced, sent as text or out of rang
     await send({ advance: true })
   }
   await send({ items: items.slice(0, 3) })
-  expect(await text()).toBe('Step 1 of 3 · 8m 0s elapsed · ~5 min left (likely 2–11)')
+  expect(await text()).toBe('Step 1 of 3 · 8m 0s elapsed · ~5 min left (likely 1–13)')
   await end()
 
   // One slow step does not use up the time of steps not started.
   await start()
   await send({ items })
   await wait(600)
-  expect(await text()).toBe('Step 1 of 4 · 10m 0s elapsed · ~4 min left (likely 1–7)')
+  expect(await text()).toBe('Step 1 of 4 · 10m 0s elapsed · ~4 min left (likely 1–9)')
   await end()
 
   await start()
@@ -215,7 +215,11 @@ function job($: any, on: any) {
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
   on('turn.complete', (_: any, e: any) => ({ text: e.answer }))
   on('session.state', (_: any, e: any) => e)
-  on('tool.call', () => ({ result: {} }))
+  let isFailing = false
+  let reply: object = {}
+  let power = 'desktop, no battery'
+  on('process.run', () => ({ value: { exitCode: 0, stdout: power, stderr: '' } }))
+  on('tool.call', () => (isFailing ? { result: {}, isError: true, text: 'Exit code 1', ...reply } : { result: {}, ...reply }))
   on('prompt.submit', async (_: any, e: any) => (sent.push(e), await hold, { text: e.text }))
   on('session.end', (_: any, e: any) => e)
   on('ui.notify', (_: any, e: any) => (alerts.push(e), { value: { isSent: true, channel: 'client' } }))
@@ -228,6 +232,15 @@ function job($: any, on: any) {
       rateLimits = [{ kind: 'five_hour', percentUsed, resetsAt }]
       return $.session.measure({ context: {}, rateLimits, changed: ['rateLimits'] })
     },
+    charge: (percent: number, source = 'Battery') => (power = `Now drawing from '${source} Power'\n -InternalBattery-0 (id=1)\t${percent}%; discharging; 2:00 remaining present: true`),
+    tool: async (tool: string, input: object = {}, fails = false, answer: object = {}) => {
+      isFailing = fails
+      reply = answer
+      await $.tool.call({ tool, ...input })
+      isFailing = false
+      reply = {}
+    },
+    fill: (percent: number) => $.session.measure({ context: { window: 200000, percent }, rateLimits, changed: ['context'] }),
     /** Leaves messages on their way until the returned function is called. */
     holdMessages: () => { let release = () => {}; hold = new Promise(done => (release = done)); return () => release() },
     start: () => $.turn.start({ text: 'go', turnId: 't' }),
@@ -453,7 +466,7 @@ test('a long task alerts even when a follow-up goes next, and settings saved els
 
   saved.set('settings', { jokes: true, alerts: false })
   await $.command.run({ command: 'time-left', args: 'jokes' } as never)
-  expect(saved.get('settings')).toEqual({ jokes: false, alerts: false })
+  expect(saved.get('settings')).toEqual({ jokes: false, alerts: false, battery: true })
   await ui.unmount()
 })
 
@@ -581,4 +594,257 @@ test('a list Claude clears no longer holds a message back', async ($, on) => {
   await end()
   expect(sent.length).toBe(1)
   await ui.unmount()
+})
+
+const buttons = async (ui: any) => {
+  const found = []
+  for (const key of ['finish', 'fix', 'tests', 'explain', 'recap', 'check', 'handoff']) if (await ui.find({ type: 'Button', key })) found.push(key)
+  return found
+}
+
+test('the buttons change with what Claude just did', async ($, on) => {
+  const { sent, start, send, end, tool, fill, mount } = job($, on)
+  const ui = await mount()
+
+  await start()
+  await tool('Read')
+  expect(await buttons(ui)).toEqual(['tests', 'explain', 'check'])
+  await end()
+  // It only read things, so there is nothing to test.
+  expect(await buttons(ui)).toEqual(['recap', 'check'])
+
+  await start()
+  await tool('Edit')
+  await tool('Bash', { command: 'cd app && npm test' }, true)
+  expect(await buttons(ui)).toEqual(['fix', 'explain', 'check'])
+  await ui.press({ key: 'fix' })
+  await tool('Bash', { command: 'npx vitest run' })
+  // The pick no longer fits, but can still be taken back.
+  expect(await buttons(ui)).toEqual(['fix', 'explain', 'check'])
+  await ui.press({ key: 'fix' })
+  expect(await buttons(ui)).toEqual(['explain', 'check'])
+  await tool('Write')
+  expect(await buttons(ui)).toEqual(['tests', 'explain', 'check'])
+  await fill(85)
+  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toBe('Chat memory 85% full')
+  expect(await buttons(ui)).toEqual(['tests', 'explain', 'check', 'handoff'])
+  await end()
+
+  await start()
+  await fill(10)
+  await send({ items })
+  await tool('Edit')
+  await end()
+  expect(await buttons(ui)).toEqual(['finish', 'tests', 'explain', 'check'])
+  await ui.press({ key: 'finish' })
+  await ui.press({ key: 'send' })
+  expect(sent.map(message => message.text)).toEqual(['Carry on with the steps you have not finished yet.'])
+  await ui.unmount()
+})
+
+test('a person can add and remove their own buttons', async ($, on) => {
+  const { sent, saved, start, end, mount } = job($, on)
+  const ui = await mount()
+  const say = async (args: string) => ((await $.command.run({ command: 'time-left', args } as never)) as { text: string }).text
+
+  expect(await say('add nothing here')).toMatch(/^Write it as/)
+  expect(await say('add Commit it: Commit this, message: "done"')).toBe('Added the button "Commit it".')
+  expect(saved.get('buttons')).toEqual([{ id: 'own:commit it', label: 'Commit it', text: 'Commit this, message: "done"' }])
+  await start()
+  await ui.press({ key: 'own:commit it' })
+  await ui.press({ key: 'check' })
+  await end()
+  expect(sent[0].text).toMatch(/^1\. Double-check [^\n]*\n2\. Commit this, message: "done"$/)
+
+  await say('add COMMIT IT: Something else')
+  expect((saved.get('buttons') as unknown[]).length).toBe(1)
+  for (let i = 0; i < 5; i++) await say(`add B${i}: x`)
+  expect(await say('add B9: x')).toMatch(/already have 6/)
+  expect(await say('remove nope')).toMatch(/^No button of yours is called "nope"\. You have: /)
+  await ui.press({ key: 'own:b0' })
+  expect(await say('remove b0')).toBe('Removed the button "B0".')
+  expect(await ui.find({ type: 'Button', key: 'own:b0' })).toBe(undefined)
+
+  // Damaged or missing saves leave the built-in buttons working.
+  saved.set('buttons', [{ label: 5 }, null, { label: 'Ok', text: 'fine' }])
+  await $.session.start({ cwd: '/', source: 'startup' } as never)
+  expect(await ui.find({ type: 'Button', key: 'own:b1' })).toBe(undefined)
+  await start()
+  expect(await ui.find({ type: 'Button', key: 'own:ok' })).not.toBe(undefined)
+  await ui.unmount()
+})
+
+test('counts the battery a task used, and warns once when it is low', async ($, on) => {
+  const { alerts, start, send, end, wait, charge, mount } = job($, on)
+  const ui = await mount()
+  const says = async (text: RegExp) => (await ui.find({ type: 'Text', text })) !== undefined
+
+  charge(80)
+  await start()
+  await send({ items })
+  await wait(5)
+  expect(await says(/Battery/)).toBe(false)
+  charge(78)
+  await wait(60)
+  expect(await says(/^Battery 78% · this task used 2%$/)).toBe(true)
+  await send({ done: [1, 2, 3] })
+  charge(77)
+  await end()
+  expect(await says(/ · used 3% battery$/)).toBe(true)
+
+  charge(15)
+  await start()
+  await wait(125)
+  expect(await says(/running on fumes/)).toBe(true)
+  expect(alerts.filter(alert => alert.title === 'Battery is low').length).toBe(1)
+  charge(16, 'AC')
+  await wait(60)
+  expect(await says(/Battery/)).toBe(false)
+
+  charge(15)
+  await wait(60)
+  expect(await says(/^Battery 15%$/)).toBe(true)
+  await $.command.run({ command: 'time-left', args: 'battery' } as never)
+  await wait(61)
+  expect(await says(/Battery/)).toBe(false)
+  await end('aborted')
+  await ui.unmount()
+})
+
+test('says when the battery may not last the task', async ($, on) => {
+  const { alerts, start, send, wait, charge, mount } = job($, on)
+  const ui = await mount()
+  charge(26)
+  await start()
+  await wait(1)
+  await send({ items: Array.from({ length: 20 }, () => items[1]) })
+  charge(18)
+  await wait(65)
+  // 8 points a minute: 18 more last about 2 minutes, and over 20 are needed.
+  expect((await ui.find({ type: 'Text', text: /^Battery/ }))?.text).toBe('Battery 18% · this task used 8% · may run out before this is done')
+  expect(alerts.map(alert => alert.title)).toEqual(['Battery may not last'])
+  await ui.unmount()
+})
+
+test('alerts once when Claude has waited on the person for a while', async ($, on) => {
+  const { alerts, start, state, wait } = job($, on)
+  await start()
+  await state('waiting', 'permission prompt')
+  await wait(5)
+  await state('busy')
+  await wait(20)
+  expect(alerts.length).toBe(0)
+  await state('waiting', 'permission prompt')
+  await wait(300)
+  expect(alerts.map(({ title, text }) => [title, text])).toEqual([['Claude is waiting on you', 'It needs your OK to go on.']])
+  await state('busy')
+  await state('waiting', 'input needed')
+  await wait(12)
+  expect(alerts[1].text).toBe('It has a question for you.')
+})
+
+test('tells how tests went only when it can', async ($, on) => {
+  const { start, tool, mount } = job($, on)
+  const ui = await mount()
+  const after = async (command: string, fails = false, answer: object = {}, input: object = {}) => {
+    await start()
+    await tool('Edit')
+    await tool('Bash', { command, ...input }, fails, answer)
+    return (await buttons(ui)).find(key => key === 'fix' || key === 'tests') ?? 'passed'
+  }
+
+  expect(await after('CI=1 npx vitest run src/a.ts 2>&1')).toBe('passed')
+  expect(await after('./gradlew test', true)).toBe('fix')
+  expect(await after('python3 -m unittest', true)).toBe('fix')
+  // A pipe hides the exit code, so only the summary counts.
+  expect(await after('npm test 2>&1 | tail -20')).toBe('tests')
+  expect(await after('npm test 2>&1 | tail -20', false, { text: 'Tests: 2 failed, 9 passed' })).toBe('fix')
+  expect(await after('npm test 2>&1 | tail -20', false, { text: ' 9 pass\nTests: 0 failed, 9 passed' })).toBe('passed')
+  expect(await after('npm test || true')).toBe('tests')
+  expect(await after('npm test', false, {}, { run_in_background: true })).toBe('tests')
+  // Stopped by the person, not failed.
+  expect(await after('npm test', true, { text: 'Interrupted' })).toBe('tests')
+  for (const command of ['npm install -D vitest', 'cat jest.config.js', 'which pytest', 'make test-data', 'git commit -m "npm test"']) expect(await after(command)).toBe('tests')
+  // Many flags must not slow it down.
+  expect(await after(`npm ${'--a '.repeat(5000)}x`)).toBe('tests')
+
+  await start()
+  await tool('Bash', { command: 'npm test' })
+  await tool('Bash', { command: 'pytest', agentId: 'a' }, true)
+  expect(await buttons(ui)).toEqual(['explain', 'check'])
+  await ui.unmount()
+})
+
+test('a pick that is no longer true is not sent', async ($, on) => {
+  const { sent, start, send, end, tool, mount } = job($, on)
+  const ui = await mount()
+  await start()
+  await tool('Bash', { command: 'npm test' }, true)
+  await ui.press({ key: 'fix' })
+  await tool('Bash', { command: 'npm test' })
+  await end()
+  expect(sent.length).toBe(0)
+
+  await start()
+  await send({ items })
+  await end()
+  // Only the task list was used, and a side question comes between.
+  expect(await buttons(ui)).toContain('finish')
+  await start()
+  await end()
+  expect(await buttons(ui)).toContain('finish')
+  await ui.press({ key: 'finish' })
+  await start()
+  await send({ done: [1, 2, 3, 4] })
+  await end()
+  expect(sent.length).toBe(0)
+  await ui.unmount()
+})
+
+test('work through the terminal is not taken for reading', async ($, on) => {
+  const { start, end, tool, fill, mount } = job($, on)
+  const ui = await mount()
+  await start()
+  await tool('Bash', { command: 'ls' }, false, { isReadOnly: true })
+  await end()
+  expect(await buttons(ui)).toEqual(['recap', 'check'])
+  await start()
+  await tool('Bash', { command: 'git push' })
+  await end()
+  expect(await buttons(ui)).toEqual(['tests', 'explain', 'check'])
+  await fill(92)
+  expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toBe('Chat memory 92% full')
+  await ui.unmount()
+})
+
+test('a changed button sends its new message, and odd ones are read right', async ($, on) => {
+  const { sent, saved, start, end, mount } = job($, on)
+  const ui = await mount()
+  const say = async (args: string) => ((await $.command.run({ command: 'time-left', args } as never)) as { text: string }).text
+  await say('add Ship: OLD')
+  await start()
+  await ui.press({ key: 'own:ship' })
+  await say('add Ship: NEW')
+  await end()
+  expect(sent.map(({ text }) => text)).toEqual(['NEW'])
+  expect(await say('add Commit: /commit')).toMatch(/cannot run a slash command/)
+  expect(await say('add Check https://x.com page')).toMatch(/^Write it as/)
+  expect(await say('add-on: x')).toMatch(/^Use \/time-left/)
+  expect((saved.get('buttons') as unknown[]).length).toBe(1)
+  await ui.unmount()
+})
+
+test('still warns at 15% after saying the battery may not last', async ($, on) => {
+  const { alerts, start, send, wait, charge } = job($, on)
+  charge(26)
+  await start()
+  await wait(1)
+  await send({ items: Array.from({ length: 20 }, () => items[1]) })
+  charge(18)
+  await wait(65)
+  charge(12)
+  await wait(130)
+  const power = alerts.filter(({ title }) => /Battery/.test(title))
+  expect(power.map(({ title }) => title)).toEqual(['Battery may not last', 'Battery is low'])
+  expect(power[0].key).toBe('time-left:battery')
 })
