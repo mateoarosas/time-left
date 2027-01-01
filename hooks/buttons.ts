@@ -2,17 +2,19 @@ import type { Button, Work } from '../types'
 
 /** In the order Claude should do them. */
 const ALL: Record<string, Omit<Button, 'id'>> = {
-  finish: { label: 'Finish the rest', text: 'Carry on with the steps you have not finished yet.' },
-  fix: { label: 'Fix the failing tests', text: 'If any tests are still failing, find out why, fix the cause rather than the test, and run them again.' },
+  finish: { label: 'Keep going', text: 'Keep going with the steps you have not finished yet. Only stop if you need something from me.' },
+  fix: { label: 'Fix it', text: 'If any tests are still failing, find out why, fix the cause rather than the test, and run them again.' },
   tests: {
-    label: 'Run the tests',
-    text: 'Run the tests that cover what you just changed and tell me the results. If there are none, say so instead of writing any.',
+    label: 'Test it',
+    text: 'Run the tests that cover what you just changed and tell me the results. If there are none, try it yourself and tell me what you saw.',
   },
-  explain: { label: 'What changed?', text: 'Explain what you just changed, in plain language and a few sentences.' },
-  recap: { label: 'Short version?', text: 'Sum up what you found in plain language and a few sentences.' },
   check: {
     label: 'You sure about that?',
     text: 'Double-check the work you just did. Look for anything unfinished, untested, or claimed but not verified, and tell me what you find before changing anything.',
+  },
+  tldr: {
+    label: 'TL;DR',
+    text: 'Give me the TL;DR in plain words, five short lines at most: what you did or found, whether it works, and what I still need to do. If I do not need to do anything, say so.',
   },
   handoff: {
     label: 'Save our place',
@@ -63,10 +65,10 @@ export function suggest(work: Work, now: { isWorking: boolean; isPartway: boolea
   // While Claude works it may still edit something, so only finished work counts as reading alone.
   const isReading = !now.isWorking && work.hasTools && !work.hasEdits && work.tests === null
   const ids = [
+    'tldr',
     now.isRunningOut && 'handoff',
     now.isPartway && 'finish',
     work.tests === 'failed' ? 'fix' : work.tests === null && !isReading && 'tests',
-    isReading ? 'recap' : 'explain',
     'check',
   ]
   return ids.filter(id => typeof id === 'string').map(id => ({ id, ...ALL[id]! }))

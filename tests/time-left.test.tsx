@@ -314,7 +314,7 @@ test('follow-ups wait until Claude is really done, go once as one message, and c
   await ui.press({ key: 'tests' })
   await ui.press({ key: 'tests' })
   await ui.press({ key: 'check' })
-  await ui.press({ key: 'explain' })
+  await ui.press({ key: 'tldr' })
   expect(await ui.find({ type: 'Button', key: 'send' })).toBe(undefined)
   expect(sent.length).toBe(0)
   await end()
@@ -326,7 +326,7 @@ test('follow-ups wait until Claude is really done, go once as one message, and c
   await send({ done: [1, 2, 3] })
   await end()
   expect(sent.length).toBe(1)
-  expect(sent[0].text).toMatch(/^1\. Explain .*\n2\. Double-check /)
+  expect(sent[0].text).toMatch(/^1\. Double-check .*\n2\. Give me the TL;DR /)
 
   await start()
   await end()
@@ -428,7 +428,7 @@ test('a held message stays in sight, outlasts a side question and never crosses 
   await send({ items })
   await ui.press({ key: 'tests' })
   await end()
-  expect((await ui.find({ type: 'Button', key: 'tests' }))?.props.label).toBe('✓ Run the tests')
+  expect((await ui.find({ type: 'Button', key: 'tests' }))?.props.label).toBe('✓ Test it')
   await start()
   await end()
   expect(sent.length).toBe(0)
@@ -450,9 +450,9 @@ test('pressing Send twice sends one message', async ($, on) => {
   await Promise.all([ui.press({ key: 'send' }), ui.press({ key: 'send' })])
   expect(sent.length).toBe(1)
   // A new pick is a new message, even while the first is on its way.
-  await ui.press({ key: 'explain' })
+  await ui.press({ key: 'tldr' })
   await ui.press({ key: 'send' })
-  expect(sent.map(message => message.text.slice(0, 7))).toEqual(['Run the', 'Explain'])
+  expect(sent.map(message => message.text.slice(0, 7))).toEqual(['Run the', 'Give me'])
   release()
   await ui.unmount()
 })
@@ -462,7 +462,7 @@ test('a long task alerts even when a follow-up goes next, and settings saved els
   const ui = await mount()
   await start()
   await send({ items })
-  await ui.press({ key: 'explain' })
+  await ui.press({ key: 'tldr' })
   await wait(90)
   await send({ done: [1, 2, 3] })
   await end()
@@ -602,7 +602,7 @@ test('a list Claude clears no longer holds a message back', async ($, on) => {
 
 const buttons = async (ui: any) => {
   const found = []
-  for (const key of ['finish', 'fix', 'tests', 'explain', 'recap', 'check', 'handoff']) if (await ui.find({ type: 'Button', key })) found.push(key)
+  for (const key of ['tldr', 'finish', 'fix', 'tests', 'check', 'handoff']) if (await ui.find({ type: 'Button', key })) found.push(key)
   return found
 }
 
@@ -612,26 +612,26 @@ test('the buttons change with what Claude just did', async ($, on) => {
 
   await start()
   await tool('Read')
-  expect(await buttons(ui)).toEqual(['tests', 'explain', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'tests', 'check'])
   await end()
   // It only read things, so there is nothing to test.
-  expect(await buttons(ui)).toEqual(['recap', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'check'])
 
   await start()
   await tool('Edit')
   await tool('Bash', { command: 'cd app && npm test' }, true)
-  expect(await buttons(ui)).toEqual(['fix', 'explain', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'fix', 'check'])
   await ui.press({ key: 'fix' })
   await tool('Bash', { command: 'npx vitest run' })
   // The pick no longer fits, but can still be taken back.
-  expect(await buttons(ui)).toEqual(['fix', 'explain', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'fix', 'check'])
   await ui.press({ key: 'fix' })
-  expect(await buttons(ui)).toEqual(['explain', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'check'])
   await tool('Write')
-  expect(await buttons(ui)).toEqual(['tests', 'explain', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'tests', 'check'])
   await fill(85)
   expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toBe('Chat memory 85% full')
-  expect(await buttons(ui)).toEqual(['tests', 'explain', 'check', 'handoff'])
+  expect(await buttons(ui)).toEqual(['tldr', 'tests', 'check', 'handoff'])
   await end()
 
   await start()
@@ -639,10 +639,10 @@ test('the buttons change with what Claude just did', async ($, on) => {
   await send({ items })
   await tool('Edit')
   await end()
-  expect(await buttons(ui)).toEqual(['finish', 'tests', 'explain', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'finish', 'tests', 'check'])
   await ui.press({ key: 'finish' })
   await ui.press({ key: 'send' })
-  expect(sent.map(message => message.text)).toEqual(['Carry on with the steps you have not finished yet.'])
+  expect(sent.map(message => message.text)).toEqual(['Keep going with the steps you have not finished yet. Only stop if you need something from me.'])
   await ui.unmount()
 })
 
@@ -775,7 +775,7 @@ test('tells how tests went only when it can', async ($, on) => {
   await start()
   await tool('Bash', { command: 'npm test' })
   await tool('Bash', { command: 'pytest', agentId: 'a' }, true)
-  expect(await buttons(ui)).toEqual(['explain', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'check'])
   await ui.unmount()
 })
 
@@ -811,11 +811,11 @@ test('work through the terminal is not taken for reading', async ($, on) => {
   await start()
   await tool('Bash', { command: 'ls' }, false, { isReadOnly: true })
   await end()
-  expect(await buttons(ui)).toEqual(['recap', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'check'])
   await start()
   await tool('Bash', { command: 'git push' })
   await end()
-  expect(await buttons(ui)).toEqual(['tests', 'explain', 'check'])
+  expect(await buttons(ui)).toEqual(['tldr', 'tests', 'check'])
   await fill(92)
   expect((await ui.find({ type: 'Text', text: /memory/ }))?.text).toBe('Chat memory 92% full')
   await ui.unmount()

@@ -1,6 +1,6 @@
 {
   "name": "time-left",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Claude as your contractor: a live time-left estimate with excuses, a receipt, alerts and when-you're-done buttons",
   "types": "./types/index.d.ts",
   "author": {
