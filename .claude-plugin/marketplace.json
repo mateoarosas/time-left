@@ -1,5 +1,8 @@
 {
   "name": "mateoarosas",
   "owner": { "name": "mateoarosas" },
-  "plugins": [{ "name": "time-left", "source": "./" }]
+  "plugins": [
+    { "name": "time-left", "source": "./" },
+    { "name": "time-left-t3", "source": "./t3-code", "description": "time-left for T3 Code on Windows" }
+  ]
 }

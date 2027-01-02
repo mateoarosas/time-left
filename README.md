@@ -39,6 +39,10 @@ From a shell:
 claude plugin install time-left --marketplace mateoarosas/time-left
 ```
 
+### Using T3 Code on Windows?
+
+There is a separate version for it, a small floating bar: see [`t3-code`](t3-code/README.md).
+
 ### The notice you'll see
 
 The installer says a hook "may approve or rewrite every tool call" and that it couldn't check what the hook does. It means Claude Code couldn't check this add-on automatically, not that it found a problem. time-left watches which tools Claude uses, so its buttons can fit what just happened, and it reads Claude's task-list updates. It never approves, blocks or changes a tool call. It sends Claude a message only when you press one of its buttons. You can check that in [`hooks/register.tsx`](hooks/register.tsx).

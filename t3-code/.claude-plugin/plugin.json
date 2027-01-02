@@ -1,0 +1,7 @@
+{
+  "name": "time-left-t3",
+  "version": "0.1.0",
+  "description": "time-left for T3 Code on Windows: a small floating bar with the time left in each Claude chat, and buttons that message the chat",
+  "author": { "name": "mateoarosas" },
+  "license": "MIT"
+}

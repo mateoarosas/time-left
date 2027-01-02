@@ -1,0 +1,1 @@
+{ "mcpServers": { "steps": { "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/lib/steps-server.mjs"] } } }
